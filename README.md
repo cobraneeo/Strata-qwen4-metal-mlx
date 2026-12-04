@@ -9,6 +9,7 @@
 <p align="center">Chat, code and work with images, locally.</p>
 
 <p align="center">
+  <a href="#qwen4-35b-a3b-mlx-fork-apple-silicon-metal"><b>Qwen4 MLX (Metal)</b></a> ·
   <a href="#models">Models</a> · <a href="#install"><b>Install</b></a> ·
   <a href="#hardware">Hardware</a> · <a href="#tools">Tools</a> ·
   <a href="#help">Help</a> · <a href="#support-strata">Support</a>
@@ -24,6 +25,31 @@
 <p align="center"><sub><b>English</b> · <a href="docs/lang/README.zh-CN.md">简体中文</a> · <a href="docs/lang/README.ja.md">日本語</a> · <a href="docs/lang/README.de.md">Deutsch</a> · <a href="docs/lang/README.fr.md">Français</a> · <a href="docs/lang/README.es.md">Español</a> · <a href="docs/lang/README.pt-BR.md">Português</a> · <a href="docs/lang/README.pl.md">Polski</a></sub></p>
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
+
+## Qwen4-35B-A3B MLX Fork (Apple Silicon Metal)
+
+This fork extends Strata's Apple Silicon Metal engine (`STRATA_GEOMETRY=q4_lite`) to run **`mlx-community/Qwen4-35B-A3B-oQ4e-mtp`** natively without re-quantizing MLX weights, supporting SSD expert streaming, the PLE n-gram table, MTP speculative drafting, and **128k context (`131072`)**.
+
+### What changed in Strata
+
+1. **Native MLX affine quantization (`MX4_64`, `MX8_64`, `MX6_64`)** — Added GGML/Strata types `50` (`MX4_64`), `51` (`MX8_64`), and `52` (`MX6_64`) across Metal decode GEMV, matrix-unit prompt GEMM, routed MoE, MTP kernels, and CPU/GGUF readers (`engine/metal/kernels/`, `engine/metal/src/ref_quant.*`, `engine/src/kernels/cpu/native_expert.cpp`, `engine/include/strata/artifact/gguf_reader.hpp`).
+2. **PLE n-gram (`mlx_q4_g32`) and MTP support** — Added `PleFormat::MX4_32` (`80 B/row` for `q4_lite`) in `engine/include/strata/kernels/ngram.hpp` and `engine/src/kernels/ngram.cpp`, plus `MX4_64` expert loading in `engine/src/core/mtp.cpp`.
+3. **SSD streaming & prompt-chunk fix (`q4_lite`)** — Added dynamic layer/expert detection (`40 x 256`) in `engine/metal/tools/stream_experts.py` and fixed `pg_unit` in [`engine/metal/src/engine/window.cpp`](engine/metal/src/engine/window.cpp#L3009-L3012) (and `unit_of` in `engine/metal/tests/prompt_chain.cpp`) to return `16` for `MX4_64`/`MX8_64`/`MX6_64`/`NVFP4` so prompts `>= 64` tokens dequantize full dense weight rows cleanly.
+4. **Lossless MLX packer** — Added [`terminal/tools/mlx_qwen4_pack.py`](terminal/tools/mlx_qwen4_pack.py) to convert Hugging Face `safetensors` shards and `tiktoken.model` (`248,320` tokens) directly into Strata `main`, `ple`, and `mtp` GGUFs without dequantize-requantize loss.
+5. **Official Qwen4 chat template** — Added [`terminal/serve/chat_template_qwen4.jinja`](terminal/serve/chat_template_qwen4.jinja) matching `encoding_qwen4.py` character-for-character (tight `<think>`/`<think></think>`, `"Reasoning effort is set to <effort>."`, `<|im_start|>tool`), while leaving upstream `terminal/serve/chat_template.jinja`, `flash_next`, and CUDA/HIP/SYCL backends untouched.
+
+### Verification & measured results
+
+Measured on **Apple M5 Pro, 24 GiB (`25.8 GB`) unified memory, macOS 27.2.1** (`128k` context, `STRATA_METAL_STREAM=1`, `--spec 2` MTP + PLE active; GPU-vs-CPU parity tests `geo_check`, `gemv_parity`, `dense_mm_parity`, `expert_parity`, and `moe_mm_parity` all passed):
+
+| Run | Prompt tokens | Prefill speed | Decode speed | MTP drafts accepted | Finish |
+| --- | --- | --- | --- | --- | --- |
+| Spanish explanation (`high`) | `93` | `88.3 tok/s` (`1.05 s`) | `17.1 tok/s` | `199 / 266` | `stop` |
+| Python code review (`high`) | `358` | `239.1 tok/s` (`1.50 s`) | `14.3 tok/s` | `374 / 531` | `stop` |
+| Multi-turn follow-up (`high`) | `580` (`558` cached) | `18.5 tok/s` (tail) | `16.9 tok/s` | `94 / 123` | `stop` |
+| Short explanation (`none`) | `34` | `20.2 tok/s` | `17.9 tok/s` | `133 / 168` | `stop` |
+
+Full build, packing, configuration, and scope/limits guide: **[docs/QWEN4_MLX.md](docs/QWEN4_MLX.md)**.
 
 ## Models
 
