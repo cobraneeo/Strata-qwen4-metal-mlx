@@ -115,7 +115,7 @@ kernel void gemv(device const uchar* W [[buffer(0)]], device const float* xp [[b
 #ifndef GEMV_TYPES
 #define GEMV_TYPES GV_SET(T_F32) GV_SET(T_BF16) GV_SET(T_Q8_0) GV_SET(T_Q4_0) GV_SET(T_Q5_0) GV_SET(T_IQ4_NL) GV_SET(T_IQ4_XS) \
                    GV_SET(T_Q2_0) GV_SET(T_IQ3_XXS) GV_SET(T_IQ3_S) GV_SET(T_Q2_K) GV_SET(T_Q3_K) GV_SET(T_Q4_K) GV_SET(T_Q5_K) \
-                   GV_SET(T_Q6_K) GV_SET(T_NVFP4)
+                   GV_SET(T_Q6_K) GV_SET(T_NVFP4) GV_SET(T_MX4_64) GV_SET(T_MX8_64) GV_SET(T_MX6_64)
 #endif
 GEMV_TYPES
 
@@ -174,9 +174,11 @@ kernel void gemv_pair(device const uchar* Wg [[buffer(0)]], device const float* 
 #define GP_(F1, F2) template [[host_name("gemv_pair_" #F1 "_" #F2)]] kernel decltype(gemv_pair<F1, F2, 32, 4>) gemv_pair<F1, F2, 32, 4>;
 #define GP(F1, F2) GP_(F1, F2)
 #define GP_ROW(F1) GP(F1, T_IQ3_XXS) GP(F1, T_IQ3_S) GP(F1, T_IQ4_XS) GP(F1, T_Q2_0) GP(F1, T_Q2_K) GP(F1, T_Q3_K) \
-                   GP(F1, T_Q4_K) GP(F1, T_Q5_K) GP(F1, T_Q6_K) GP(F1, T_Q8_0) GP(F1, T_NVFP4)
+                   GP(F1, T_Q4_K) GP(F1, T_Q5_K) GP(F1, T_Q6_K) GP(F1, T_Q8_0) GP(F1, T_NVFP4) \
+                   GP(F1, T_MX4_64) GP(F1, T_MX8_64) GP(F1, T_MX6_64)
 GP_ROW(T_IQ3_XXS) GP_ROW(T_IQ3_S) GP_ROW(T_IQ4_XS) GP_ROW(T_Q2_0) GP_ROW(T_Q2_K) GP_ROW(T_Q3_K)
 GP_ROW(T_Q4_K) GP_ROW(T_Q5_K) GP_ROW(T_Q6_K) GP_ROW(T_Q8_0) GP_ROW(T_NVFP4)
+GP_ROW(T_MX4_64) GP_ROW(T_MX8_64) GP_ROW(T_MX6_64)
 // Q2_0 with raw activations (the shared expert's down reading the pair's raw h)
 GV_SET(T_Q2_0R)
 
@@ -347,3 +349,4 @@ kernel void gemv_x(device const uchar* W [[buffer(0)]], device const float* xp [
                    GVX(F, 4, 2, 4) GVX(F, 16, 2, 8) GVX(F, 8, 2, 8) GVX(F, 16, 4, 4) GVX(F, 32, 2, 8) GVX(F, 2, 2, 4)
 GVX_SET(T_BF16) GVX_SET(T_Q8_0) GVX_SET(T_Q4_0) GVX_SET(T_Q5_0) GVX_SET(T_IQ4_NL) GVX_SET(T_IQ4_XS) GVX_SET(T_Q2_0)
 GVX_SET(T_IQ3_XXS) GVX_SET(T_IQ3_S) GVX_SET(T_Q2_K) GVX_SET(T_Q3_K) GVX_SET(T_Q4_K) GVX_SET(T_Q5_K) GVX_SET(T_Q6_K) GVX_SET(T_NVFP4)
+GVX_SET(T_MX4_64) GVX_SET(T_MX8_64) GVX_SET(T_MX6_64)

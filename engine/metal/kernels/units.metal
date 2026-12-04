@@ -112,6 +112,26 @@ template <> struct X<T_Q2_K> {
         X<T_Q3_K>::load(xp, s16, u, xs, xsum);
     }
 };
+// MLX affine g64 formats: 16 raw x values per unit, partial sum formed directly from xs so moe_down works without s16
+template <> struct X<T_MX4_64> {
+    template <typename P> static inline void load(P xp, P, int u, thread float* xs, thread float* xsum) {
+        load16(xp + 16 * u, xs);
+        float s = 0.0f;
+        for (int j = 0; j < 16; ++j) s += xs[j];
+        xsum[0] = s;
+        xsum[1] = 0.0f;
+    }
+};
+template <> struct X<T_MX8_64> {
+    template <typename P> static inline void load(P xp, P s16, int u, thread float* xs, thread float* xsum) {
+        X<T_MX4_64>::load(xp, s16, u, xs, xsum);
+    }
+};
+template <> struct X<T_MX6_64> {
+    template <typename P> static inline void load(P xp, P s16, int u, thread float* xs, thread float* xsum) {
+        X<T_MX4_64>::load(xp, s16, u, xs, xsum);
+    }
+};
 
 // xprep: one thread per 16 consecutive values of one token row; XP = [4 kinds][n_tok][n] then S16 [n_tok][n / 16]
 kernel void xprep(device const float* x [[buffer(0)]], device float* xp [[buffer(1)]], constant uint& n [[buffer(2)]],
@@ -203,6 +223,28 @@ template <> struct Dec<T_Q5_1> {   // w = d q + m:  sum = d (q . x) + m (sum x)
         device const uchar* b = row + u * 24;
         const float d = deq<T_Q5_1>(b, 0, q, tab), m = rdh(b + 2);
         sc = float4(d, d, -m, -m);
+    }
+};
+
+template <> struct Dec<T_MX4_64> {   // w = d q + m:  sum = d (q . x) + m (sum x)
+    static inline void run(device const uchar* row, int u, thread float* q, thread float4& sc, threadgroup const uint* tab) {
+        device const uchar* b = row + (u >> 2) * 36;
+        const float d = deq<T_MX4_64>(b, u & 3, q, tab), m = rdbf16(b + 2);
+        sc = float4(d, d, -m, 0.0f);
+    }
+};
+template <> struct Dec<T_MX8_64> {
+    static inline void run(device const uchar* row, int u, thread float* q, thread float4& sc, threadgroup const uint* tab) {
+        device const uchar* b = row + (u >> 2) * 68;
+        const float d = deq<T_MX8_64>(b, u & 3, q, tab), m = rdbf16(b + 2);
+        sc = float4(d, d, -m, 0.0f);
+    }
+};
+template <> struct Dec<T_MX6_64> {
+    static inline void run(device const uchar* row, int u, thread float* q, thread float4& sc, threadgroup const uint* tab) {
+        device const uchar* b = row + (u >> 2) * 52;
+        const float d = deq<T_MX6_64>(b, u & 3, q, tab), m = rdbf16(b + 2);
+        sc = float4(d, d, -m, 0.0f);
     }
 };
 

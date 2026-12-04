@@ -118,6 +118,12 @@ inline const char* gguf_type_name(uint32_t t) {
         return "Q2_0";
     case 43:
         return "F8_E4M3";
+    case 50:
+        return "MX4_64";
+    case 51:
+        return "MX8_64";
+    case 52:
+        return "MX6_64";
     // Agention's llama.cpp fork: the APR trellis expert types (docs/GYRO.md)
     case 143:
         return "PTQ1_0";
@@ -247,6 +253,18 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
     case 42:
         elems = 64;
         bytes = 18;
+        return true;
+    case 50:   // MX4_64: MLX affine 4-bit g64 (BF16 scale, BF16 bias, 32B packed nibbles)
+        elems = 64;
+        bytes = 36;
+        return true;
+    case 51:   // MX8_64: MLX affine 8-bit g64 (BF16 scale, BF16 bias, 64B uint8)
+        elems = 64;
+        bytes = 68;
+        return true;
+    case 52:   // MX6_64: MLX affine 6-bit g64 (BF16 scale, BF16 bias, 48B packed 6-bit)
+        elems = 64;
+        bytes = 52;
         return true;
     // APR trellis types: 128 values = fp16 scale + 32 steps of K bits (K = 8 TQ2_T, 6 TQK6, 7 TQK7);
     // PTQ1_0 = 26 B of base-3 digits + fp16 scale

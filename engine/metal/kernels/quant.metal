@@ -47,6 +47,9 @@ static inline void put_x16(device float* xp, uint plane, uint idx, uint jj, floa
 #define T_IQ4_XS 23
 #define T_NVFP4 40   // ModelOpt NVFP4: 64 values = 4 x 16 sub-blocks with UE4M3 scales + E2M1 nibbles (36-byte blocks)
 #define T_Q2_0 42
+#define T_MX4_64 50  // MLX affine 4-bit g64: BF16 scale, BF16 bias, 32B packed nibbles (36-byte blocks)
+#define T_MX8_64 51  // MLX affine 8-bit g64: BF16 scale, BF16 bias, 64B uint8 codes (68-byte blocks)
+#define T_MX6_64 52  // MLX affine 6-bit g64: BF16 scale, BF16 bias, 48B packed 6-bit codes (52-byte blocks)
 #define T_Q2_0R 142   // Q2_0 read with raw activations (codes - 1 in the decoder; no prepared x needed)
 #define T_TQ2T 144    // agentionai's trellis types (Gyro): 128 values a block, 34 / 26 / 30 bytes, Hadamard-folded experts
 #define T_TQK6 145
@@ -76,6 +79,9 @@ template <> struct fmt<T_Q4_K>    { enum { QK = 256, BB = 144, UNIT = 32, TAB = 
 template <> struct fmt<T_Q5_K>    { enum { QK = 256, BB = 176, UNIT = 32, TAB = 1 }; };
 template <> struct fmt<T_Q6_K>    { enum { QK = 256, BB = 210, UNIT = 32, TAB = 1 }; };
 template <> struct fmt<T_NVFP4>   { enum { QK = 64,  BB = 36,  UNIT = 16, TAB = 1 }; };
+template <> struct fmt<T_MX4_64>  { enum { QK = 64,  BB = 36,  UNIT = 16, TAB = 1 }; };
+template <> struct fmt<T_MX8_64>  { enum { QK = 64,  BB = 68,  UNIT = 16, TAB = 1 }; };
+template <> struct fmt<T_MX6_64>  { enum { QK = 64,  BB = 52,  UNIT = 16, TAB = 1 }; };
 template <> struct fmt<T_BF16>    { enum { QK = 16,  BB = 32,  UNIT = 16, TAB = 1 }; };
 template <> struct fmt<T_F32>     { enum { QK = 16,  BB = 64,  UNIT = 16, TAB = 1 }; };
 template <> struct fmt<T_Q8_0>    { enum { QK = 32,  BB = 34,  UNIT = 32, TAB = 1 }; };
@@ -96,6 +102,7 @@ static inline uint rd32(device const uchar* p) {
     return uint(s[0]) | (uint(s[1]) << 16);
 }
 static inline float rdh(device const uchar* p) { return float(*(device const half*)p); }
+static inline float rdbf16(device const uchar* p) { return as_type<float>(uint(*(device const ushort*)p) << 16); }
 
 // ---- threadgroup tables -------------------------------------------------------------------------------------------
 // layout in `tab` (uint words): [0, G) the grid, [G, G + 32) ksigns_iq2xs as bytes; IQ4_NL/XS: 16 floats.
@@ -399,6 +406,9 @@ template <> inline void load_tab<T_Q4_K>(threadgroup uint*, ushort, ushort) {}
 template <> inline void load_tab<T_Q5_K>(threadgroup uint*, ushort, ushort) {}
 template <> inline void load_tab<T_Q6_K>(threadgroup uint*, ushort, ushort) {}
 template <> inline void load_tab<T_NVFP4>(threadgroup uint*, ushort, ushort) {}
+template <> inline void load_tab<T_MX4_64>(threadgroup uint*, ushort, ushort) {}
+template <> inline void load_tab<T_MX8_64>(threadgroup uint*, ushort, ushort) {}
+template <> inline void load_tab<T_MX6_64>(threadgroup uint*, ushort, ushort) {}
 template <> inline void load_tab<T_BF16>(threadgroup uint*, ushort, ushort) {}
 template <> inline void load_tab<T_F32>(threadgroup uint*, ushort, ushort) {}
 
@@ -661,6 +671,32 @@ template <> inline float deq<T_NVFP4>(device const uchar* b, int ui, thread floa
         q[j + 8] = float(kvalues_fp4[v >> 4]);
     }
     return ue4m3_to_f32_half(b[ui]);
+}
+
+template <> inline float deq<T_MX4_64>(device const uchar* b, int ui, thread float* q, threadgroup const uint*) {
+    device const uchar* qs = b + 4 + 8 * ui;
+    for (int j = 0; j < 8; ++j) {
+        const uchar v = qs[j];
+        q[2 * j] = float(v & 15u);
+        q[2 * j + 1] = float(v >> 4);
+    }
+    return rdbf16(b);
+}
+
+template <> inline float deq<T_MX8_64>(device const uchar* b, int ui, thread float* q, threadgroup const uint*) {
+    device const uchar* qs = b + 4 + 16 * ui;
+    for (int j = 0; j < 16; ++j) q[j] = float(qs[j]);
+    return rdbf16(b);
+}
+
+template <> inline float deq<T_MX6_64>(device const uchar* b, int ui, thread float* q, threadgroup const uint*) {
+    device const uchar* qs = b + 4 + 12 * ui;
+    const uint w0 = rd32(qs), w1 = rd32(qs + 4), w2 = rd32(qs + 8);
+    const ulong lo = ulong(w0) | (ulong(w1) << 32);
+    for (int j = 0; j < 10; ++j) q[j] = float((lo >> (6 * j)) & 0x3Ful);
+    q[10] = float(((w1 >> 28) | ((w2 & 0x3u) << 4)) & 0x3Fu);
+    for (int j = 11; j < 16; ++j) q[j] = float((w2 >> (6 * (j - 11) + 2)) & 0x3Fu);
+    return rdbf16(b);
 }
 
 // Trellis types (ggml-common-tq.h): a 128-value block is {fp16 d; qs}, 32 steps of K bits (K = 8 / 6 / 7).  A unit is

@@ -127,3 +127,8 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# Local Qwen4 MLX downloads, packed artifacts, and fetched metal-cpp headers
+/Qwen4-35B-A3B-*/
+/packed-*/
+/engine/third_party/metal-cpp/

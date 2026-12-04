@@ -3,6 +3,8 @@
 This page is for people with an Apple Silicon Mac (M1 or newer). Strata runs there on its own Metal engine: the NVIDIA kernels
 are replaced by Metal ones (`metal/`), and the host code and the server are the PC's. Intel Macs cannot run it.
 
+> **Qwen4-35B-A3B (MLX `oQ4e-mtp`):** For native Apple Silicon Metal support (`MX4_64` / `MX8_64` / `MX6_64`, `mlx_q4_g32` PLE, and MTP) built in this fork, see [QWEN4_MLX.md](QWEN4_MLX.md).
+
 > **On this page:** [What you need](#what-you-need) · [Install](#install) · [Defaults](#defaults-and-options) ·
 > [Gyro](#gyro-s-and-gyro-m-agentionais-trellis-experts) · [Measured](#measured-m5-max-128-gb) · [Limits](#limits-this-version) ·
 > [Switches](#switches) · [How it works](#how-it-works) · [History](#history--older-measurements)

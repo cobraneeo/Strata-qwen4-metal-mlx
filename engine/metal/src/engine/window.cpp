@@ -1796,7 +1796,7 @@ bool Window::stream_arena(std::string& err) {
     for (int tries = 0;; ++tries) {
         const double planned = budget;
         std::function<uint64_t()> recheck = [&]() -> uint64_t { return (uint64_t) arena_shrink(am, planned, avail_now()); };
-        if (st_->make_arena(*cx_, (uint64_t) budget, prof, pg_on ? 576 : 64, err, minimal ? std::function<uint64_t()>() : recheck,
+        if (st_->make_arena(*cx_, (uint64_t) budget, prof, pg_on ? (nexp_ + 64) : 64, err, minimal ? std::function<uint64_t()>() : recheck,
                             [&](uint64_t step) { return arena_grow(am, avail_now(), (double) step); }))
             break;
         if (st_->shrink_to() == 0 || tries == 4) return false;
@@ -2596,7 +2596,7 @@ bool Window::mtp_load(const std::string& gguf_path, int max_t, std::string& err)
     if (g_draft_state) bind_draft(*g_draft_state);
     {
         const int ty = T("token_embd.weight").type;
-        const int ok_types[] = {30, 8, 2, 6, 20, 23, 42, 21, 11, 12, 13, 14, 18};
+        const int ok_types[] = {30, 8, 2, 6, 20, 23, 42, 21, 11, 12, 13, 14, 18, 50, 51, 52};
         const char* e = std::getenv("STRATA_METAL_MTP_CHAIN");
         chain_ = !(e && std::string(e) == "0") && std::find(std::begin(ok_types), std::end(ok_types), ty) != std::end(ok_types);
         if (chain_) {
@@ -3006,7 +3006,10 @@ struct PgEpi { uint32_t n_tok, n_embd, hc, hc_lr; };
 struct PgGdnP { uint32_t n_tok, h_k, h_v, channels; float eps; uint32_t f32; };
 struct PgPlan { uint32_t n_ent, topk, n_expert, tm, n_blocks, gu_gx, dn_gx; };   // moe_mm.metal's MmPlanArgs
 struct PgMm { uint64_t gate_off, up_off, down_off, gu_stride, d_stride; uint32_t gu_row, d_row, n_embd, n_ff; };
-int pg_unit(int t) { return t == ref::Q2_0 || t == ref::IQ3_S || t == ref::BF16 || t == ref::F32 ? 16 : 32; }
+int pg_unit(int t) {
+    return t == ref::Q2_0 || t == ref::NVFP4 || t == ref::MX4_64 || t == ref::MX8_64 || t == ref::MX6_64 ||
+           t == ref::IQ3_S || t == ref::BF16 || t == ref::F32 || t == 18 || t == 16 || t == 17 || t == 22 ? 16 : 32;
+}
 }  // namespace
 
 struct Window::PromptGemm {
@@ -3267,10 +3270,10 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
             dq(TN(b + "indexer.k_proj.weight"), p.Wik);
             dq(TN(b + "attn_output.weight"), p.Wout);
             gemm(p.mixh, p.Wq, p.qfull, T, G_QFULL, N);
-            gemm(p.mixh, p.Wk, p.kcur, T, 512, N);
-            gemm(p.mixh, p.Wv, p.vcur, T, 512, N);
-            gemm(p.mixh, p.Wiq, p.iqr, T, 512, N);
-            gemm(p.mixh, p.Wik, p.ikr, T, 128, N);
+            gemm(p.mixh, p.Wk, p.kcur, T, G_KV, N);
+            gemm(p.mixh, p.Wv, p.vcur, T, G_KV, N);
+            gemm(p.mixh, p.Wiq, p.iqr, T, G_IQR, N);
+            gemm(p.mixh, p.Wik, p.ikr, T, G_ID, N);
             QsaArgs a{(uint32_t) pos0, 0, (uint32_t) max_cells_, (uint32_t) T, eps_};
             D(PP(p.lqsa, "qsa_prep", qsa_c(), qsa_k()),
               {mtl::Arg::B(p.qfull), mtl::Arg::B(p.kcur), mtl::Arg::B(p.vcur), mtl::Arg::B(p.iqr), mtl::Arg::B(p.ikr),
@@ -3290,7 +3293,7 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
                 D(PP(p.lqsa, "qsa_flash", mtl::Constants().b(7, p.k4), "qsa_flash"),
                   {mtl::Arg::B(p.qcurh), mtl::Arg::B(kq_[(size_t) qi]), mtl::Arg::B(vq_[(size_t) qi]), mtl::Arg::B(ksc_[(size_t) qi]),
                    mtl::Arg::B(vsc_[(size_t) qi]), mtl::Arg::B(p.qids), mtl::Arg::B(p.qfull), mtl::Arg::B(p.xqh), mtl::Arg::V(a)},
-                  2, T, 128);
+                  G_QKV, T, 128);
             } else {
                 // v1 attention + merge in slices of QS rows (the partials of a slice only)
                 for (int t0 = 0; t0 < T; t0 += p.QS) {

@@ -50,7 +50,10 @@ struct MmArgs { uint64_t gate_off, up_off, down_off, gu_stride, d_stride; uint32
 struct ArgArgs { uint32_t n_vocab, parts; };
 
 double median(std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; }
-int unit_of(int t) { return t == ref::Q2_0 || t == ref::IQ3_S || t == ref::BF16 ? 16 : 32; }
+int unit_of(int t) {
+    return t == ref::Q2_0 || t == ref::NVFP4 || t == ref::MX4_64 || t == ref::MX8_64 || t == ref::MX6_64 ||
+           t == ref::IQ3_S || t == ref::BF16 || t == ref::F32 || t == 18 || t == 16 || t == 17 || t == 22 ? 16 : 32;
+}
 
 }  // namespace
 

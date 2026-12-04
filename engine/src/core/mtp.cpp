@@ -186,6 +186,9 @@ const char* mtp_ggml_type_name(int t) {
         case 29: return "IQ1_M";
         case 40: return "NVFP4";
         case 42: return "Q2_0";
+        case 50: return "MX4_64";
+        case 51: return "MX8_64";
+        case 52: return "MX6_64";
         default: return "GGML";
     }
 }

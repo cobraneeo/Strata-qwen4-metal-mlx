@@ -25,6 +25,7 @@ const char* type_name(int t) {
         case IQ2_XXS: return "IQ2_XXS"; case IQ2_XS: return "IQ2_XS"; case IQ2_S: return "IQ2_S";
         case IQ3_XXS: return "IQ3_XXS"; case IQ3_S: return "IQ3_S"; case IQ4_NL: return "IQ4_NL";
         case IQ4_XS: return "IQ4_XS"; case NVFP4: return "NVFP4"; case Q2_0: return "Q2_0"; case IQ1_S: return "IQ1_S"; case IQ1_M: return "IQ1_M";
+        case MX4_64: return "MX4_64"; case MX8_64: return "MX8_64"; case MX6_64: return "MX6_64";
         case TQ2_T: return "TQ2_T"; case TQK6: return "TQK6"; case TQK7: return "TQK7";
         case TQP5: return "TQP5"; case TQP6: return "TQP6"; case TQP7: return "TQP7";
     }
@@ -35,7 +36,7 @@ int block_elems(int t) {
     switch (t) {
         case F32: case F16: case BF16: return 1;
         case Q4_0: case Q5_0: case Q5_1: case Q8_0: case IQ4_NL: return 32;
-        case Q2_0: case NVFP4: return 64;
+        case Q2_0: case NVFP4: case MX4_64: case MX8_64: case MX6_64: return 64;
         case TQ2_T: case TQK6: case TQK7: case TQP5: case TQP6: case TQP7: return 128;
         default: return 256;
     }
@@ -45,6 +46,7 @@ int block_bytes(int t) {
     switch (t) {
         case F32: return 4; case F16: case BF16: return 2;
         case Q4_0: return 18; case Q5_0: return 22; case Q5_1: return 24; case Q8_0: return 34; case IQ4_NL: return 18; case Q2_0: return 18; case NVFP4: return 36;
+        case MX4_64: return 36; case MX8_64: return 68; case MX6_64: return 52;
         case Q2_K: return 84; case Q3_K: return 110; case Q4_K: return 144; case Q5_K: return 176; case Q6_K: return 210;
         case IQ2_XXS: return 66; case IQ2_XS: return 74; case IQ2_S: return 82; case IQ3_XXS: return 98;
         case IQ3_S: return 110; case IQ4_XS: return 136; case IQ1_S: return 50; case IQ1_M: return 56;
@@ -301,6 +303,36 @@ static void deq_block(int t, const uint8_t* b, float* y) {
                     y[16 * is + j] = dl * kvalues_fp4[qs[j] & 15];
                     y[16 * is + j + 8] = dl * kvalues_fp4[qs[j] >> 4];
                 }
+            }
+            return;
+        }
+        case MX4_64: {
+            const float d = bf16_to_f32(rd16(b)), m = bf16_to_f32(rd16(b + 2));
+            const uint8_t* qs = b + 4;
+            for (int j = 0; j < 32; ++j) {
+                y[2 * j] = (float)(qs[j] & 15) * d + m;
+                y[2 * j + 1] = (float)(qs[j] >> 4) * d + m;
+            }
+            return;
+        }
+        case MX8_64: {
+            const float d = bf16_to_f32(rd16(b)), m = bf16_to_f32(rd16(b + 2));
+            const uint8_t* qs = b + 4;
+            for (int j = 0; j < 64; ++j) y[j] = (float)qs[j] * d + m;
+            return;
+        }
+        case MX6_64: {
+            const float d = bf16_to_f32(rd16(b)), m = bf16_to_f32(rd16(b + 2));
+            const uint8_t* qs = b + 4;
+            for (int g = 0; g < 4; ++g) {
+                uint32_t w0, w1, w2;
+                std::memcpy(&w0, qs + 12 * g + 0, 4);
+                std::memcpy(&w1, qs + 12 * g + 4, 4);
+                std::memcpy(&w2, qs + 12 * g + 8, 4);
+                const uint64_t lo = (uint64_t)w0 | ((uint64_t)w1 << 32);
+                for (int j = 0; j < 10; ++j) y[16 * g + j] = (float)((lo >> (6 * j)) & 0x3Fu) * d + m;
+                y[16 * g + 10] = (float)(((w1 >> 28) | ((w2 & 0x3u) << 4)) & 0x3Fu) * d + m;
+                for (int j = 11; j < 16; ++j) y[16 * g + j] = (float)((w2 >> (6 * (j - 11) + 2)) & 0x3Fu) * d + m;
             }
             return;
         }
@@ -572,6 +604,27 @@ void random_blocks(int t, uint8_t* dst, int rows, int cols, uint64_t seed, float
                     b[j] = (uint8_t)((e << 3) | (r.next() & 7u));
                 }
                 break;
+            case MX4_64: {
+                const float sgn = (r.next() & 1) ? -1.0f : 1.0f;
+                const float sc = sgn * scale * u / 8.0f;
+                put16(b, f32_to_bf16(sc));
+                put16(b + 2, f32_to_bf16(-7.5f * sc + r.sym() * scale * 0.2f));
+                break;
+            }
+            case MX8_64: {
+                const float sgn = (r.next() & 1) ? -1.0f : 1.0f;
+                const float sc = sgn * scale * u / 128.0f;
+                put16(b, f32_to_bf16(sc));
+                put16(b + 2, f32_to_bf16(-127.5f * sc + r.sym() * scale * 0.2f));
+                break;
+            }
+            case MX6_64: {
+                const float sgn = (r.next() & 1) ? -1.0f : 1.0f;
+                const float sc = sgn * scale * u / 32.0f;
+                put16(b, f32_to_bf16(sc));
+                put16(b + 2, f32_to_bf16(-31.5f * sc + r.sym() * scale * 0.2f));
+                break;
+            }
             case IQ2_XXS: case IQ2_XS: case IQ2_S: put16(b, f32_to_f16(scale * u / 4)); break;
             case IQ1_S: put16(b, f32_to_f16(scale * u / 2)); break;
             case IQ1_M: { uint16_t h = f32_to_f16(scale * u / 2); for (int j = 0; j < 4; ++j) { uint16_t w = (uint16_t)(b[48 + 2 * j] | (b[49 + 2 * j] << 8)); w = (uint16_t)((w & 0x0fff) | (((h >> (4 * j)) & 0xf) << 12)); b[48 + 2 * j] = (uint8_t)w; b[49 + 2 * j] = (uint8_t)(w >> 8); } break; }

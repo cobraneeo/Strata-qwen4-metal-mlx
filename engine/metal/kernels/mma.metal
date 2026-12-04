@@ -49,6 +49,39 @@ template <> struct DW<T_Q5_1> {
         p1 = p0 + 16;
     }
 };
+template <> struct DW<T_MX4_64> {
+    static inline void run(device const uchar* row, int u, int k0, thread float* w, thread int& p0, thread int& p1,
+                           threadgroup const uint* tab) {
+        device const uchar* b = row + (u >> 2) * 36;
+        float q[16];
+        const float d = deq<T_MX4_64>(b, u & 3, q, tab), m = rdbf16(b + 2);
+        for (int j = 0; j < 16; ++j) w[j] = q[j] * d + m;
+        p0 = 16 * u - k0;
+        p1 = p0 + 8;
+    }
+};
+template <> struct DW<T_MX8_64> {
+    static inline void run(device const uchar* row, int u, int k0, thread float* w, thread int& p0, thread int& p1,
+                           threadgroup const uint* tab) {
+        device const uchar* b = row + (u >> 2) * 68;
+        float q[16];
+        const float d = deq<T_MX8_64>(b, u & 3, q, tab), m = rdbf16(b + 2);
+        for (int j = 0; j < 16; ++j) w[j] = q[j] * d + m;
+        p0 = 16 * u - k0;
+        p1 = p0 + 8;
+    }
+};
+template <> struct DW<T_MX6_64> {
+    static inline void run(device const uchar* row, int u, int k0, thread float* w, thread int& p0, thread int& p1,
+                           threadgroup const uint* tab) {
+        device const uchar* b = row + (u >> 2) * 52;
+        float q[16];
+        const float d = deq<T_MX6_64>(b, u & 3, q, tab), m = rdbf16(b + 2);
+        for (int j = 0; j < 16; ++j) w[j] = q[j] * d + m;
+        p0 = 16 * u - k0;
+        p1 = p0 + 8;
+    }
+};
 template <> struct DW<T_F32> {
     static inline void run(device const uchar* row, int u, int k0, thread float* w, thread int& p0, thread int& p1,
                            threadgroup const uint*) {
@@ -233,3 +266,4 @@ kernel void gemv_mma(device const uchar* W [[buffer(0)]], device const float* x 
 #define MM_SET(F) MM(F, 1) MM(F, 2) MM(F, 4)
 MM_SET(T_BF16) MM_SET(T_Q8_0) MM_SET(T_Q4_0) MM_SET(T_Q5_0) MM_SET(T_IQ4_NL) MM_SET(T_IQ4_XS) MM_SET(T_Q2_0)
 MM_SET(T_IQ3_XXS) MM_SET(T_IQ3_S) MM_SET(T_Q2_K) MM_SET(T_Q3_K) MM_SET(T_Q4_K) MM_SET(T_Q5_K) MM_SET(T_Q6_K) MM_SET(T_NVFP4)
+MM_SET(T_MX4_64) MM_SET(T_MX8_64) MM_SET(T_MX6_64)

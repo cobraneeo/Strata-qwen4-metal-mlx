@@ -274,8 +274,8 @@ kernel void mm_combine(device const float* YE [[buffer(0)]], device const int* p
 #define MMDN(F, M, N, K, S) MMDN_(F, M, N, K, S)
 #define MM_GU_SET(F) MMGU(F, 32, 64, 64, 4) MMGU(F, 64, 64, 64, 4) MMGU(F, 16, 64, 64, 2) MMGU(F, 32, 32, 64, 2)
 #define MM_DN_SET(F) MMDN(F, 32, 64, 64, 4) MMDN(F, 64, 64, 64, 4) MMDN(F, 16, 64, 64, 2) MMDN(F, 32, 32, 64, 2)
-MM_GU_SET(T_Q2_0) MM_GU_SET(T_IQ3_XXS) MM_GU_SET(T_IQ2_XXS) MM_GU_SET(T_IQ2_XS) MM_GU_SET(T_IQ2_S) MM_GU_SET(T_IQ3_S) MM_GU_SET(T_IQ1_M) MM_GU_SET(T_NVFP4)
-MM_DN_SET(T_Q2_0) MM_DN_SET(T_IQ4_NL) MM_DN_SET(T_Q5_0) MM_DN_SET(T_IQ3_XXS) MM_DN_SET(T_NVFP4)
+MM_GU_SET(T_Q2_0) MM_GU_SET(T_IQ3_XXS) MM_GU_SET(T_IQ2_XXS) MM_GU_SET(T_IQ2_XS) MM_GU_SET(T_IQ2_S) MM_GU_SET(T_IQ3_S) MM_GU_SET(T_IQ1_M) MM_GU_SET(T_NVFP4) MM_GU_SET(T_MX4_64) MM_GU_SET(T_MX8_64) MM_GU_SET(T_MX6_64)
+MM_DN_SET(T_Q2_0) MM_DN_SET(T_IQ4_NL) MM_DN_SET(T_Q5_0) MM_DN_SET(T_IQ3_XXS) MM_DN_SET(T_NVFP4) MM_DN_SET(T_MX4_64) MM_DN_SET(T_MX8_64) MM_DN_SET(T_MX6_64)
 
 // ---- v2: activations gathered once per layer as fp16 rows, read by matmul2d from device memory ---------------------
 // mm_gather: XS[row][k] = half(x[srt_tok[row]][k]) (0 on padding rows).  grid (rows), 256 threads.
@@ -410,7 +410,7 @@ MM_GU2_KQ(T_Q4_K) MM_GU2_KQ(T_Q5_K) MM_GU2_KQ(T_Q6_K) MM_GU2_U32(T_Q8_0) MM_GU2_
 // K-quant / IQ4_XS / IQ3_S down experts (a UD file's downs at expert widths divisible by 256: Q4-KQ): the staged K chunk
 // follows the same rule as the gate/up's (Q4_K / Q5_K / Q6_K 128, Q3_K / Q2_K and IQ4_XS 32, IQ3_S / IQ3_XXS / NVFP4 16)
 MMDN2(T_IQ3_XXS, 16, 64, 16, 2) MMDN2(T_IQ3_XXS, 16, 64, 32, 2) MMDN2(T_IQ3_XXS, 16, 32, 32, 2)
-MM_GU2_SET(T_NVFP4) MM_DN2_SET(T_NVFP4)
+MM_GU2_SET(T_NVFP4) MM_DN2_SET(T_NVFP4) MM_GU2_SET(T_MX4_64) MM_DN2_SET(T_MX4_64) MM_GU2_SET(T_MX8_64) MM_DN2_SET(T_MX8_64) MM_GU2_SET(T_MX6_64) MM_DN2_SET(T_MX6_64)
 #ifdef STRATA_KQ_DOWN   // (see moe.metal)
 #define MM_DN2_KQ(F) MMDN2(F, 16, 16, 128, 2) MMDN2(F, 16, 32, 128, 2) MMDN2(F, 32, 32, 128, 2) MMDN2(F, 16, 32, 128, 4)
 MM_DN2_KQ(T_Q4_K) MM_DN2_KQ(T_Q5_K) MM_DN2_KQ(T_Q6_K)
@@ -712,6 +712,33 @@ template <> struct W4<T_NVFP4> {   // 64 a block: d[4] (UE4M3), qs[32] (8 bytes 
         float4 q;
         for (int c = 0; c < 4; ++c) q[c] = float(kvalues_fp4[hi ? (qs[c] >> 4) : (qs[c] & 15)]);
         return half4(q * sc);
+    }
+};
+template <> struct W4<T_MX4_64> {
+    static inline half4 run(device const uchar* row, int k, threadgroup const uint*) {
+        device const uchar* b = row + (k >> 6) * 36;
+        const float d = rdbf16(b), m = rdbf16(b + 2);
+        device const uchar* qs = b + 4 + ((k & 63) >> 1);
+        const uchar a = qs[0], c = qs[1];
+        return half4(float4(a & 15u, a >> 4, c & 15u, c >> 4) * d + m);
+    }
+};
+template <> struct W4<T_MX8_64> {
+    static inline half4 run(device const uchar* row, int k, threadgroup const uint*) {
+        device const uchar* b = row + (k >> 6) * 68;
+        const float d = rdbf16(b), m = rdbf16(b + 2);
+        device const uchar* qs = b + 4 + (k & 63);
+        return half4(float4(qs[0], qs[1], qs[2], qs[3]) * d + m);
+    }
+};
+template <> struct W4<T_MX6_64> {
+    static inline half4 run(device const uchar* row, int k, threadgroup const uint*) {
+        device const uchar* b = row + (k >> 6) * 52;
+        const float d = rdbf16(b), m = rdbf16(b + 2);
+        const int g = (k & 63) >> 4, j4 = (k & 15) >> 2;
+        device const uchar* qs = b + 4 + 12 * g + 3 * j4;
+        const uint v = uint(qs[0]) | (uint(qs[1]) << 8) | (uint(qs[2]) << 16);
+        return half4(float4(v & 0x3Fu, (v >> 6) & 0x3Fu, (v >> 12) & 0x3Fu, (v >> 18) & 0x3Fu) * d + m);
     }
 };
 
@@ -1229,10 +1256,10 @@ kernel void mm_down3(device const uchar* W [[buffer(0)]], device const half* HS 
     MMGU3(F, 16, 32, 16, 2) MMGU3(F, 32, 32, 32, 2) MMGU3(F, 16, 64, 32, 1) MMGU3(F, 16, 64, 32, 4)     MMGU3(F, 16, 32, 16, 4) MMGU3(F, 16, 32, 32, 5) MMGU3(F, 16, 32, 16, 5) MMGU3(F, 16, 16, 32, 4) MMGU3(F, 16, 16, 32, 8)     MMGU3(F, 16, 16, 16, 8)
 #define MM3_DN(F) MMDN3(F, 16, 64, 32, 2) MMDN3(F, 16, 32, 32, 4) MMDN3(F, 32, 64, 32, 2) MMDN3(F, 16, 64, 64, 2) \
     MMDN3(F, 16, 32, 16, 2) MMDN3(F, 32, 32, 32, 2) MMDN3(F, 16, 64, 32, 1) MMDN3(F, 16, 64, 32, 4)     MMDN3(F, 16, 64, 16, 2) MMDN3(F, 16, 32, 16, 4) MMDN3(F, 16, 64, 32, 5) MMDN3(F, 16, 64, 16, 4)
-MM3_GU(T_Q2_K) MM3_GU(T_Q3_K) MM3_GU(T_Q4_K) MM3_GU(T_Q5_K) MM3_GU(T_Q6_K) MM3_GU(T_Q8_0) MM3_GU(T_IQ4_XS) MM3_GU(T_Q2_0) MM3_GU(T_IQ3_XXS) MM3_GU(T_IQ2_XXS) MM3_GU(T_IQ2_XS) MM3_GU(T_IQ2_S) MM3_GU(T_IQ3_S) MM3_GU(T_NVFP4)
+MM3_GU(T_Q2_K) MM3_GU(T_Q3_K) MM3_GU(T_Q4_K) MM3_GU(T_Q5_K) MM3_GU(T_Q6_K) MM3_GU(T_Q8_0) MM3_GU(T_IQ4_XS) MM3_GU(T_Q2_0) MM3_GU(T_IQ3_XXS) MM3_GU(T_IQ2_XXS) MM3_GU(T_IQ2_XS) MM3_GU(T_IQ2_S) MM3_GU(T_IQ3_S) MM3_GU(T_NVFP4) MM3_GU(T_MX4_64) MM3_GU(T_MX8_64) MM3_GU(T_MX6_64)
 MM3_GU(T_TQP5) MM3_GU(T_TQP6) MM3_GU(T_TQP7)   // the pair trellis on the register-operand chain (COOP_K4)
 MM3_GU(T_IQ1_M)   // the GSQ IQ2_XS pack's IQ1_M expert gate/up on the register-operand chain (W8<T_IQ1_M> above; #4886 added mm_gu and mm_gu2 only)
-MM3_DN(T_Q2_0) MM3_DN(T_IQ4_NL) MM3_DN(T_Q5_1) MM3_DN(T_Q5_0) MM3_DN(T_Q8_0) MM3_DN(T_IQ3_XXS) MM3_DN(T_NVFP4)
+MM3_DN(T_Q2_0) MM3_DN(T_IQ4_NL) MM3_DN(T_Q5_1) MM3_DN(T_Q5_0) MM3_DN(T_Q8_0) MM3_DN(T_IQ3_XXS) MM3_DN(T_NVFP4) MM3_DN(T_MX4_64) MM3_DN(T_MX8_64) MM3_DN(T_MX6_64)
 #ifdef STRATA_KQ_DOWN
 MM3_DN(T_Q2_K) MM3_DN(T_Q4_K) MM3_DN(T_Q5_K) MM3_DN(T_Q6_K) MM3_DN(T_Q3_K) MM3_DN(T_IQ4_XS) MM3_DN(T_IQ3_S)
 #endif
@@ -1320,7 +1347,7 @@ kernel void mm_gu4(device const uchar* W [[buffer(0)]], device const half* XS [[
 #define MMGU4(F, M, N, K, S) MMGU4_(F, M, N, K, S)
 #define MM4_GU(F) MMGU4(F, 2, 32, 32, 4) MMGU4(F, 2, 32, 32, 2) MMGU4(F, 2, 16, 32, 4) MMGU4(F, 1, 32, 32, 4)
 MM4_GU(T_Q2_0) MM4_GU(T_IQ3_XXS) MM4_GU(T_IQ2_XXS) MM4_GU(T_IQ2_XS) MM4_GU(T_IQ2_S) MM4_GU(T_IQ3_S) MM4_GU(T_IQ4_XS)
-MM4_GU(T_Q2_K) MM4_GU(T_Q3_K) MM4_GU(T_Q4_K) MM4_GU(T_Q5_K) MM4_GU(T_Q6_K) MM4_GU(T_Q8_0) MM4_GU(T_NVFP4)
+MM4_GU(T_Q2_K) MM4_GU(T_Q3_K) MM4_GU(T_Q4_K) MM4_GU(T_Q5_K) MM4_GU(T_Q6_K) MM4_GU(T_Q8_0) MM4_GU(T_NVFP4) MM4_GU(T_MX4_64) MM4_GU(T_MX8_64) MM4_GU(T_MX6_64)
 
 // mm_gu5: mm_gu3 (COOP_K4 layout, TK 32) with the threadgroup's weight rows staged block by block (QK = 256 values a
 // row, gate and up) into threadgroup memory by coalesced ushort loads, the lanes decoding from there: the decode's
@@ -1614,8 +1641,8 @@ MM6_DN(T_Q5_1) MM6_DN(T_Q8_0)
 // the other sets' types (UD-IQ4_XS-v31, IQ3_S): the one tile shape the engine uses (MS 4; gate/up TN 16, down TN 32, SG 4)
 #define MM6_GU1(F) MMGU6(F, 4, 16, 32, 4)
 #define MM6_DN1(F) MMDN6(F, 4, 32, 32, 4)
-MM6_GU1(T_Q2_K) MM6_GU1(T_Q3_K) MM6_GU1(T_Q6_K) MM6_GU1(T_Q8_0) MM6_GU1(T_IQ3_XXS) MM6_GU1(T_IQ2_S) MM6_GU1(T_IQ4_XS) MM6_GU1(T_IQ3_S) MM6_GU1(T_IQ2_XS) MM6_GU1(T_IQ2_XXS) MM6_GU1(T_NVFP4)
-MM6_DN1(T_Q5_0) MM6_DN1(T_IQ4_NL) MM6_DN1(T_Q2_0) MM6_DN1(T_IQ3_XXS) MM6_DN1(T_NVFP4)
+MM6_GU1(T_Q2_K) MM6_GU1(T_Q3_K) MM6_GU1(T_Q6_K) MM6_GU1(T_Q8_0) MM6_GU1(T_IQ3_XXS) MM6_GU1(T_IQ2_S) MM6_GU1(T_IQ4_XS) MM6_GU1(T_IQ3_S) MM6_GU1(T_IQ2_XS) MM6_GU1(T_IQ2_XXS) MM6_GU1(T_NVFP4) MM6_GU1(T_MX4_64) MM6_GU1(T_MX8_64) MM6_GU1(T_MX6_64)
+MM6_DN1(T_Q5_0) MM6_DN1(T_IQ4_NL) MM6_DN1(T_Q2_0) MM6_DN1(T_IQ3_XXS) MM6_DN1(T_NVFP4) MM6_DN1(T_MX4_64) MM6_DN1(T_MX8_64) MM6_DN1(T_MX6_64)
 #ifdef STRATA_KQ_DOWN
 MM6_DN1(T_Q2_K) MM6_DN1(T_Q4_K) MM6_DN1(T_Q5_K) MM6_DN1(T_Q6_K) MM6_DN1(T_Q3_K) MM6_DN1(T_IQ4_XS) MM6_DN1(T_IQ3_S)
 #endif

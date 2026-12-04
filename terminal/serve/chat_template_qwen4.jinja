@@ -1,0 +1,133 @@
+{%- macro render_content(content, is_system_content=false) -%}
+    {%- if content is string -%}
+        {{- content -}}
+    {%- elif content is iterable and content is not mapping -%}
+        {%- for item in content -%}
+            {%- if item is string -%}
+                {{- item -}}
+            {%- elif item is mapping -%}
+                {%- set ptype = item.get('type') -%}
+                {%- if ptype in ('image', 'image_url') or 'image' in item or 'image_url' in item -%}
+                    {%- if is_system_content -%}
+                        {{- raise_exception('System message cannot contain images.') -}}
+                    {%- endif -%}
+                    {{- '<|vision_start|><|image_pad|><|vision_end|>' -}}
+                {%- elif ptype in ('video', 'video_url') or 'video' in item -%}
+                    {%- if is_system_content -%}
+                        {{- raise_exception('System message cannot contain videos.') -}}
+                    {%- endif -%}
+                    {{- '<|vision_start|><|video_pad|><|vision_end|>' -}}
+                {%- elif ptype in ('audio', 'audio_url') or 'audio' in item -%}
+                    {%- if is_system_content -%}
+                        {{- raise_exception('System message cannot contain audio.') -}}
+                    {%- endif -%}
+                    {{- '<|audio_start|><|audio_pad|><|audio_end|>' -}}
+                {%- elif ptype in (None, 'text') and 'text' in item -%}
+                    {{- item.text -}}
+                {%- else -%}
+                    {{- item | tojson -}}
+                {%- endif -%}
+            {%- else -%}
+                {{- item | tojson -}}
+            {%- endif -%}
+        {%- endfor -%}
+    {%- elif content is none or content is undefined -%}
+        {{- '' -}}
+    {%- else -%}
+        {{- content | tojson -}}
+    {%- endif -%}
+{%- endmacro -%}
+{%- if not messages -%}
+    {{- raise_exception('No messages provided.') -}}
+{%- endif -%}
+{%- if enable_thinking is defined and enable_thinking is false -%}
+    {%- set eff = 'off' -%}
+{%- elif reasoning_effort is defined and reasoning_effort in ('off', 'none', 'minimal', 'disabled', 'false') -%}
+    {%- set eff = 'off' -%}
+{%- elif reasoning_effort is defined and reasoning_effort == 'low' -%}
+    {%- set eff = 'low' -%}
+{%- elif reasoning_effort is defined and reasoning_effort == 'xhigh' -%}
+    {%- set eff = 'xhigh' -%}
+{%- else -%}
+    {%- set eff = 'high' -%}
+{%- endif -%}
+{{- '<|im_start|>system\nReasoning effort is set to ' ~ eff ~ '.' -}}
+{%- if tools and tools is iterable and tools is not mapping -%}
+    {{- '\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n' -}}
+    {%- for tool in tools -%}
+        {%- if tool is mapping and tool.type == 'function' and tool.function is defined -%}
+            {{- tool | tojson -}}
+        {%- elif tool is mapping and tool.function is defined -%}
+            {{- {'type': 'function', 'function': tool.function} | tojson -}}
+        {%- else -%}
+            {{- {'type': 'function', 'function': tool} | tojson -}}
+        {%- endif -%}
+        {{- '\n' -}}
+    {%- endfor -%}
+    {{- '</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>' -}}
+{%- endif -%}
+{{- '<|im_end|>\n' -}}
+{%- set ns = namespace(last_user=-1) -%}
+{%- for message in messages -%}
+    {%- if message.role == 'user' -%}
+        {%- set ns.last_user = loop.index0 -%}
+    {%- endif -%}
+{%- endfor -%}
+{%- for message in messages -%}
+    {%- if message.role in ('system', 'developer') -%}
+        {{- '<|im_start|>system\n' ~ render_content(message.content, true) ~ '<|im_end|>\n' -}}
+    {%- elif message.role == 'user' -%}
+        {{- '<|im_start|>user\n' ~ render_content(message.content, false) ~ '<|im_end|>\n' -}}
+    {%- elif message.role == 'tool' -%}
+        {{- '<|im_start|>tool\n' ~ render_content(message.content, false) ~ '\n<|im_end|>\n' -}}
+    {%- elif message.role == 'assistant' -%}
+        {%- set raw_reasoning = '' -%}
+        {%- if message.reasoning_content is defined and message.reasoning_content is not none -%}
+            {%- set raw_reasoning = render_content(message.reasoning_content, false) -%}
+        {%- elif message.reasoning is defined and message.reasoning is not none -%}
+            {%- set raw_reasoning = render_content(message.reasoning, false) -%}
+        {%- endif -%}
+        {%- if preserve_thinking is defined and preserve_thinking is false and loop.index0 < ns.last_user -%}
+            {%- set raw_reasoning = '' -%}
+        {%- endif -%}
+        {%- set reasoning_text = raw_reasoning | trim -%}
+        {%- set content_text = render_content(message.content, false) | trim -%}
+        {{- '<|im_start|>assistant\n<think>' ~ reasoning_text ~ '</think>' ~ content_text -}}
+        {%- if message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping -%}
+            {%- for tool_call in message.tool_calls -%}
+                {%- set tc = tool_call.function if (tool_call is mapping and tool_call.function is defined and tool_call.function is mapping) else tool_call -%}
+                {%- if tc.name is not defined or tc.name is none -%}
+                    {{- raise_exception('Tool call is missing a function name.') -}}
+                {%- endif -%}
+                {{- '<tool_call>\n<function=' ~ tc.name ~ '>\n' -}}
+                {%- if tc.arguments is mapping -%}
+                    {%- for args_name, args_value in tc.arguments | items -%}
+                        {{- '<parameter=' ~ args_name ~ '>\n' -}}
+                        {{- args_value if args_value is string else (args_value | tojson) -}}
+                        {{- '\n</parameter>\n' -}}
+                    {%- endfor -%}
+                {%- elif tc.arguments is iterable and tc.arguments is not string -%}
+                    {%- for pair_map in tc.arguments -%}
+                        {%- if pair_map is mapping -%}
+                            {%- for args_name, args_value in pair_map | items -%}
+                                {{- '<parameter=' ~ args_name ~ '>\n' -}}
+                                {{- args_value if args_value is string else (args_value | tojson) -}}
+                                {{- '\n</parameter>\n' -}}
+                            {%- endfor -%}
+                        {%- endif -%}
+                    {%- endfor -%}
+                {%- endif -%}
+                {{- '</function>\n</tool_call>' -}}
+            {%- endfor -%}
+        {%- endif -%}
+        {{- '<|im_end|>\n' -}}
+    {%- else -%}
+        {{- raise_exception('Unexpected message role.') -}}
+    {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- '<|im_start|>assistant\n<think>' -}}
+    {%- if eff == 'off' -%}
+        {{- '</think>' -}}
+    {%- endif -%}
+{%- endif -%}

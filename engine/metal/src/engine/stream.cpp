@@ -69,8 +69,8 @@ bool ExpertStream::open_file(const std::string& path, std::string& err) {
 }
 
 bool ExpertStream::open(const gguf::File& f, std::string& err) {
-    std::vector<std::string> prefix(48);
-    for (int l = 0; l < 48; ++l) prefix[(size_t) l] = "blk." + std::to_string(l) + ".";
+    std::vector<std::string> prefix((size_t) strata_metal::geo::NL);
+    for (int l = 0; l < strata_metal::geo::NL; ++l) prefix[(size_t) l] = "blk." + std::to_string(l) + ".";
     return open(f, prefix, err);
 }
 

@@ -44,6 +44,15 @@ We recommend **ISTA-DASLab first**, then **Unsloth** and other providers, where 
 </details>
 
 <details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B (MLX oQ4e-mtp · Apple Silicon Metal fork)</b></summary>
+
+Native lossless support on Apple Silicon Metal (`q4_lite`) for **`mlx-community/Qwen4-35B-A3B-oQ4e-mtp`** (`MX4_64`, `MX8_64`, `MX6_64`, `mlx_q4_g32` PLE, and MTP draft layer) with SSD streaming and 128k context.
+
+[Build, pack, and benchmark guide](docs/QWEN4_MLX.md).
+
+</details>
+
+<details>
 <summary><img src="docs/media/models/hunyuan.svg" width="22" alt="" align="middle"> &nbsp;<b>Tencent Hy4-Flash</b></summary>
 
 | Pack | Your RAM | Graphics card |

@@ -365,6 +365,43 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     // The trellis types (Gyro, ggml types 144-146) are not in a ggml built from upstream (and an upstream ggml indexes its
     // type table by the id, so asking it about 144 reads past the table): their geometry and activation format (Q8_0)
     // are known here, and their rows run on tq_cpu.hpp.
+#if defined(STRATA_GPU_METAL)
+    auto is_mx64 = [](int t) { return t == 50 || t == 51 || t == 52; };
+    auto mx64_bytes = [](int t) -> size_t { return t == 50 ? 36 : t == 51 ? 68 : 52; };
+    const bool tq_g = tq_supported(gu_type) || is_mx64(gu_type);
+    const bool tq_d = tq_supported(d_type) || is_mx64(d_type);
+    const Tr tg = tq_g ? Tr{} : traits(gu_type);
+    const Tr td = tq_d ? Tr{} : traits(d_type);
+    if ((!tq_g && !tg.has_dot()) || (!tq_d && !td.has_dot())) {
+        err = "native experts: " STRATA_POOL_LIB " has no dot product for type " + std::to_string(!tq_g && !tg.has_dot() ? gu_type : d_type);
+        return false;
+    }
+    const int vdt_g = tq_g ? kTQ8_0 : tg.vec_dot_type;
+    const int vdt_d = tq_d ? kTQ8_0 : td.vec_dot_type;
+    const Tr ag = traits(vdt_g);
+    const Tr ad = traits(vdt_d);
+    if (!ag.has_from_float() || !ad.has_from_float()) {
+        err = "native experts: " STRATA_POOL_LIB " cannot quantize an activation for this layer";
+        return false;
+    }
+    const int64_t g_blck = is_mx64(gu_type) ? 64 : (tq_supported(gu_type) ? kTqBlock : blck_size_of(gu_type));
+    const int64_t d_blck = is_mx64(d_type) ? 64 : (tq_supported(d_type) ? kTqBlock : blck_size_of(d_type));
+    if (n_embd % g_blck || n_ff % d_blck ||
+        n_embd % blck_size_of(vdt_g) || n_ff % blck_size_of(vdt_d)) {
+        err = "native experts: expert geometry is not whole blocks";
+        return false;
+    }
+    f.gu_type = gu_type;
+    f.d_type = d_type;
+    f.gu_act = (int) vdt_g;
+    f.d_act = (int) vdt_d;
+    f.n_embd = n_embd;
+    f.n_ff = n_ff;
+    f.gu_row = is_mx64(gu_type) ? (size_t) (n_embd / 64) * mx64_bytes(gu_type)
+             : tq_supported(gu_type) ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(gu_type) : row_size_of(gu_type, n_embd);
+    f.d_row = is_mx64(d_type) ? (size_t) (n_ff / 64) * mx64_bytes(d_type)
+            : tq_supported(d_type) ? (size_t) (n_ff / kTqBlock) * tq_block_bytes(d_type) : row_size_of(d_type, n_ff);
+#else
     const bool tq_g = tq_supported(gu_type), tq_d = tq_supported(d_type);
     const Tr tg = tq_g ? Tr{} : traits(gu_type);
     const Tr td = tq_d ? Tr{} : traits(d_type);
@@ -394,6 +431,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     f.n_ff = n_ff;
     f.gu_row = tq_g ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(gu_type) : row_size_of(gu_type, n_embd);
     f.d_row = tq_d ? (size_t) (n_ff / kTqBlock) * tq_block_bytes(d_type) : row_size_of(d_type, n_ff);
+#endif
     f.up_off = f.gu_row * (size_t) n_ff;
     f.down_off = 2 * f.up_off;
     f.bytes = f.down_off + f.d_row * (size_t) n_embd;

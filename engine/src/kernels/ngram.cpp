@@ -217,6 +217,25 @@ void nvfp4_row_dequant(const uint8_t* row, float scale, float* out160) {
     }
 }
 
+void mlx_q4_g32_dequant_row(const uint8_t* row, float* out160) {
+    auto rd_bf16 = [](const uint8_t* p) {
+        const uint32_t wide = ((uint32_t) p[0] | ((uint32_t) p[1] << 8)) << 16;
+        float v;
+        std::memcpy(&v, &wide, sizeof v);
+        return v;
+    };
+    for (int b = 0; b < PLE_HEAD_DIM / 32; ++b) {
+        const uint8_t* blk = row + (size_t) b * 20;
+        const float scale = rd_bf16(blk);
+        const float bias = rd_bf16(blk + 2);
+        const uint8_t* qs = blk + 4;
+        for (int j = 0; j < 16; ++j) {
+            out160[b * 32 + 2 * j] = (float) (qs[j] & 0x0F) * scale + bias;
+            out160[b * 32 + 2 * j + 1] = (float) (qs[j] >> 4) * scale + bias;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------
 // THE FORMAT TABLE (see PleFormatInfo). One entry per table type; the block formats decode 5 blocks of 32.
 namespace {
@@ -228,6 +247,7 @@ void dequant_iq4_nl(const uint8_t* row, float, float* out160) { iq4nl_dequant_ro
 void dequant_fp8(const uint8_t* row, float scale, float* out160) { fp8_e4m3_dequant_row(row, scale, out160); }
 void dequant_bf16(const uint8_t* row, float, float* out160) { bf16_dequant_row(row, out160); }
 void dequant_nvfp4(const uint8_t* row, float scale, float* out160) { nvfp4_row_dequant(row, scale, out160); }
+void dequant_mx4_32(const uint8_t* row, float, float* out160) { mlx_q4_g32_dequant_row(row, out160); }
 
 const PleFormatInfo kPleFormats[] = {
     {PleFormat::IQ4_NL, "IQ4_NL", "IQ4_NL", PLE_ROW_BYTES, false, dequant_iq4_nl},
@@ -244,6 +264,8 @@ const PleFormatInfo kPleFormats[] = {
     // NVFP4 x16 (NVIDIA's Qwen3.8-Flash-Next-FP4-Local, tools/nvfp4_local_pack.py ple): 90-byte rows, I8 bytes marked
     // strata.ple.format = nvfp4x16 with strata.ple.scale. The tensor is [90, rows]: ne0 is the row's byte count.
     {PleFormat::NVFP4, "NVFP4", "I8", PLE_ROW_BYTES_NVFP4, true, dequant_nvfp4},
+    // MLX affine 4-bit g32 (Qwen4-35B-A3B-oQ4e-mtp): I8 bytes marked strata.ple.format = mlx_q4_g32
+    {PleFormat::MX4_32, "MX4_32", "I8", PLE_ROW_BYTES_MX4_32, false, dequant_mx4_32},
 };
 constexpr int kPleFormatCount = (int) (sizeof kPleFormats / sizeof kPleFormats[0]);
 }  // namespace
@@ -270,7 +292,9 @@ std::string ple_format_list() {
     for (int i = 0; i < kPleFormatCount; ++i) {
         const PleFormatInfo& f = kPleFormats[i];
         if (i > 0) out += i + 1 == kPleFormatCount ? " or " : ", ";
-        out += std::strcmp(f.gguf_type, "I8") == 0 ? (f.id == PleFormat::NVFP4 ? "NVFP4 (I8)" : "FP8 (I8)") : f.name;
+        out += std::strcmp(f.gguf_type, "I8") == 0
+            ? (f.id == PleFormat::NVFP4 ? "NVFP4 (I8)" : (f.id == PleFormat::MX4_32 ? "MX4_32 (I8)" : "FP8 (I8)"))
+            : f.name;
     }
     return out;
 }
@@ -379,7 +403,9 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     // is I8 bytes with ne0 = 90 (the row's byte count), marked strata.ple.format = nvfp4x16.
     const MetaValue* fmt_key = impl_->file->get("strata.ple.format");
     const bool nvfp4x16 = std::strcmp(t->type_name(), "I8") == 0 && fmt_key != nullptr && fmt_key->s == "nvfp4x16";
-    const uint64_t want_ne0 = nvfp4x16 ? (uint64_t) PLE_ROW_BYTES_NVFP4 : (uint64_t) PLE_HEAD_DIM;
+    const bool mlx_q4_g32 = std::strcmp(t->type_name(), "I8") == 0 && fmt_key != nullptr && fmt_key->s == "mlx_q4_g32";
+    const uint64_t want_ne0 = nvfp4x16 ? (uint64_t) PLE_ROW_BYTES_NVFP4
+                                       : (mlx_q4_g32 ? (uint64_t) PLE_ROW_BYTES_MX4_32 : (uint64_t) PLE_HEAD_DIM);
     if (t->shape.size() != 2 || t->shape[0] != want_ne0) {
         err = "per_layer_token_embd.weight has an unexpected shape";
         close();
@@ -388,7 +414,9 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     // The table's type is looked up in the format list (ple_formats()): IQ4_NL (ISTA-DASLab's shard 2, the original's
     // own GGUF), Q5_0 (#296: OrcaRouter's GGUF), or the FP8 table as shipped: I8 bytes marked strata.ple.format =
     // f8_e4m3 with strata.ple.scale (tools/ple_fp8_pack.py)
-    const PleFormatInfo* fmt = nvfp4x16 ? &ple_format_info(PleFormat::NVFP4) : ple_format_for_type(t->type_name());
+    const PleFormatInfo* fmt = nvfp4x16
+        ? &ple_format_info(PleFormat::NVFP4)
+        : (mlx_q4_g32 ? &ple_format_info(PleFormat::MX4_32) : ple_format_for_type(t->type_name()));
     if (fmt == nullptr) {
         err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not " + ple_format_list();
         close();
